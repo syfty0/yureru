@@ -294,8 +294,8 @@ function cyclePen(dir){
 function syncButtons(){
   const edit=tool!=='touch',paint=edit&&tool!=='part';
   document.querySelector('main').classList.toggle('editing',edit);
-  document.body.classList.toggle('is-cat',pic?.scene===0);
-  document.body.classList.toggle('is-person',pic?.scene>0&&pic.scene<4);
+  document.body.classList.toggle('is-cat',pic?.preset===0);
+  document.body.classList.toggle('is-person',pic?.preset>0);
   for(const b of all('[data-tool]'))switched(b,b.dataset.tool===tool);
   for(const b of all('[data-scene]'))switched(b,Number(b.dataset.scene)===pic?.scene);
   switched($('touchMode'),!edit);switched($('editMode'),edit);
@@ -3136,6 +3136,23 @@ async function chooseScene(scene){
     ++job;selectPicture(img,b.name,scene);
   }catch(e){console.warn(e);if(ticket===fileRequest)toast('サンプルを開けませんでした')}
 }
+// サンプルと同じファイルを開き直した場合も、調整済みの重みで始める。
+// ファイル名や解像度は当てにせず、サイズが一致した候補だけ内容を照合する。
+async function sampleForFile(file){
+  const candidates=[];
+  for(const [id,b] of builtins.entries()){
+    const offset=b.src.indexOf(',')+1,padding=b.src.endsWith('==')?2:b.src.endsWith('=')?1:0;
+    if((b.src.length-offset)*3/4-padding===file.size)candidates.push({id,offset});
+  }
+  if(!candidates.length||!file.arrayBuffer)return -1;
+  const data=new Uint8Array(await file.arrayBuffer());
+  for(const {id,offset} of candidates){
+    const reference=atob(builtins[id].src.slice(offset));
+    let i=0;while(i<data.length&&data[i]===reference.charCodeAt(i))i++;
+    if(i===data.length)return id;
+  }
+  return -1;
+}
 async function openImage(file){
   if(!file||file.type&&!file.type.startsWith('image/')){toast('画像ファイルを選んでください');return}
   const ticket=++fileRequest,url=URL.createObjectURL(file);
@@ -3144,12 +3161,14 @@ async function openImage(file){
     await new Promise((ok,fail)=>{img.onload=ok;img.onerror=fail;img.src=url});
     if(ticket!==fileRequest)return;
     if(!img.naturalWidth||!img.naturalHeight)throw Error('画像のサイズを取得できません');
-    ++job;selectPicture(img,file.name||'貼り付けた画像',4);
+    const preset=await sampleForFile(file);
+    if(ticket!==fileRequest)return;
+    ++job;selectPicture(img,file.name||'貼り付けた画像',4,preset);
     customPic=pic;
     document.querySelector('[data-scene="4"]')?.remove();
     addThumbnail(4,pic.name,pic.small.toDataURL('image/png'));
     syncButtons();
-    analyze();
+    if(preset<0)analyze();
   }catch(e){
     console.warn(e);
     if(ticket===fileRequest)toast('この画像を開けませんでした。PNG や JPEG で試してください',4500);
@@ -3198,25 +3217,25 @@ function previewNudge(){
   else for(let j=0;j<soft.length;j+=4)if(soft[j]>soft[i])i=j;
   if(soft[i]>.04)Motion.impulse(i%w,Math.floor(i/w),reach(),1.4);
 }
-function loadPicture(img,name,scene){
-  const demo=scene===0;
+function loadPicture(img,name,scene,preset){
+  const demo=preset===0;
   // 表示画像だけを軽くし、保存したマスクの縦横は PC 版と同じ丸め順に保つ。
   const src=fitCanvas(img,compactDevice?1920:2560);
   const small=fitCanvas(src,576,false,fittedSize(img,2560)),w=small.width,h=small.height;
   const pixels=small.getContext('2d').getImageData(0,0,w,h).data;
   const alpha=new Float32Array(w*h);for(let j=0;j<alpha.length;j++)alpha[j]=pixels[j*4+3]/255;
-  const p={src,small,w,h,pixels,alpha,short:Math.min(w,h),ink:new Int8Array(w*h),cover:new Int8Array(w*h),demo,scene,name,compact:compactDevice};
+  const p={src,small,w,h,pixels,alpha,short:Math.min(w,h),ink:new Int8Array(w*h),cover:new Int8Array(w*h),demo,scene,preset,name,compact:compactDevice};
   blankMap(p);
-  if(scene<4){
-    makeSample(p,scene);
+  if(preset>=0){
+    makeSample(p,preset);
     const fields=edits.get(scene);
     if(fields)Object.assign(p,fields,{zonesChanged:true});
   }else{p.outline=silhouette(p);estimateFromOutline(p)}
   return p;
 }
-function selectPicture(img,name,scene){
+function selectPicture(img,name,scene,preset=scene===4?-1:scene){
   Input.cancel();remember();
-  pic=img?loadPicture(img,name,scene):customPic;
+  pic=img?loadPicture(img,name,scene,preset):customPic;
   for(const k of ['mode','belly','cheek','hair','threshold'])P[k]=pic.controls?.[k]??defaults[k];
   tool='touch';showMap=false;layout.zoom=1;layout.panX=layout.panY=0;
   $('wrap').hidden=false;
@@ -3224,7 +3243,7 @@ function selectPicture(img,name,scene){
   Paint.reset();FX.clear();resize();Renderer.image(pic);Motion.build();compose();
   syncButtons();
   if(P.mode==='paint')changeTool('soft');
-  if(scene<4){
+  if(pic.preset>=0){
     const current=pic;
     setTimeout(()=>{if(current===pic&&!Input.busy()&&Motion.idle())previewNudge()},420);
   }else if(!img&&pic.pending)analyze();
@@ -3234,7 +3253,7 @@ function defaultRig({w,h}){
     hip:{x:w*.50,y:h*.72},radius:Math.min(.128*h,.22*w),length:.42*h,method:'仮の支点'}];
 }
 function outlineMode(){
-  if(!pic||pic.scene!==4)return;
+  if(!pic||pic.scene!==4||pic.preset>=0)return;
   ++job;pic.pending=false;blankMap(pic);$('retry').hidden=true;
   if(estimateFromOutline(pic))status(pic.outline.kind+'から位置を推定');
   else{
@@ -3246,7 +3265,7 @@ function outlineMode(){
   compose();syncButtons();
 }
 async function analyze(){
-  if(!pic||pic.scene!==4)return;
+  if(!pic||pic.scene!==4||pic.preset>=0)return;
   if(navigator.onLine===false){outlineMode();return}
   const id=++job,p=pic;p.pending=true;
   $('retry').hidden=true;
