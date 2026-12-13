@@ -189,9 +189,9 @@ select{border:1px solid var(--line);padding:6px 9px;background:var(--milk);font-
   </nav>
   <div class="actions">
     <button id="sound" class="round" aria-label="効果音"><i data-i="sound"></i></button>
-    <label id="deviceControls" for="shake" title="端末の傾きに連動。オンにしたときの角度が正面です">
-      <i data-i="phone"></i><span><span class="devicePrefix">端末の</span>傾きに連動</span>
-      <input type="checkbox" id="shake" class="switch" role="switch" aria-label="端末の傾きに連動">
+    <label id="deviceControls" for="shake" title="傾けるとそちらを向き、振ると弾みます。オンにしたときの角度が正面です">
+      <i data-i="phone"></i><span><span class="devicePrefix">端末を</span>傾ける・振る</span>
+      <input type="checkbox" id="shake" class="switch" role="switch" aria-label="端末を傾ける・振る">
     </label>
   </div>
 </header>
@@ -1318,10 +1318,13 @@ const Motion=(()=>{
     }
     sleeping=false;quietFrames=0;
   }
-  function apply(dt,lag=null){
+  function apply(dt,lag=null,kick=null){
     const auto=P.auto&&tool==='touch'&&!showMap&&P.inertia>0;
-    // 角度が変わったときにだけ、柔らかい部分が少し遅れて追い付く。
-    const force=lag&&!auto?pic.scale*P.strength*.021:0;
+    // 傾きへの追従と、振った方向への短い弾みをそれぞれ加える。
+    const delay=lag&&!auto ? .036 : 0;
+    const force=delay||kick?pic.scale*P.strength:0;
+    const driveX=force*(delay*(lag?.x||0)+.056*(kick?.x||0));
+    const driveY=force*(delay*(lag?.y||0)+.056*(kick?.y||0));
     if(!count||sleeping&&!auto&&!force)return false;
     sleeping=false;
     const omega=(10.6+19*P.recover),zeta=.84-.72*Math.pow(P.bounce,.79);
@@ -1341,8 +1344,8 @@ const Motion=(()=>{
       }else driverX[i]=driverY[i]=0;
       // 同じ向きの力を各点の柔らかさで配分。固定点は計算対象に含めない。
       if(force){
-        const d=force*s*s*(small[i]?.55:1);
-        driverX[i]+=d*lag.x;driverY[i]+=d*lag.y;
+        const d=s*s*(small[i]?.55:1);
+        driverX[i]+=d*driveX;driverY[i]+=d*driveY;
       }
     }
     tracking=!!(auto&&body);
@@ -1881,7 +1884,7 @@ const Idle=(()=>{
     const {w,h,short}=p,g=Motion.grid(),C=g.cols,R=g.rows,N=C*R;
     const A=()=>new Float32Array(N);
     const uv=new Float32Array(2*N),indices=new Uint16Array((C-1)*(R-1)*6);
-    const weights={actor:new Int16Array(N).fill(-1),react:A(),whole:A(),head:A(),lean:A(),nod:A(),rollX:A(),rollY:A(),
+    const weights={actor:new Int16Array(N).fill(-1),react:A(),whole:A(),head:A(),lean:A(),nod:A(),bank:A(),
       breath:A(),hair:A(),chest:A(),px:A(),py:A(),ax:A(),ay:A(),length:A(),side:A()};
     const dx=A(),dy=A(),offset=new Float32Array(N*2);
     // 判定に失敗した画像では、仮配置した支点だけで背景を踊らせない。
@@ -1898,6 +1901,10 @@ const Idle=(()=>{
     }
     const wall=distance(pinned,w,h);
     const faceWall=P.moveHead?null:distance(p.featureLock.map((v,i)=>v||p.head[i]>.05?0:1),w,h);
+    // 端末を目いっぱい傾けた姿勢を画像ごとに用意する。首を軸に頭が回り、肩は少し浅く傾く。
+    const excursion=Math.min(p.scale*.048,h*.038)*(p.demo?1.28:1);
+    const angle=(p.demo?4.8:6.6)*Math.PI/180;
+    const freeX=A(),freeY=A();
     let n=0;
     for(let j=0,i=0;j<R;j++)for(let k=0;k<C;k++,i++){
       const u=k/(C-1),v=j/(R-1),x=u*w,y=v*h;
@@ -1915,11 +1922,12 @@ const Idle=(()=>{
       weights.whole[i]=full*ground;
       // 上端の髪や飾りは左右には動ける。手塗りの固定は両方向とも優先する。
       const carry=ramp(1,.145*short,anchor[mark])*ramp(.002,.36,body[mark]);
+      const room=Math.min(anchor[mark],faceWall?faceWall[mark]:Infinity);
+      freeX[i]=Math.min(room,x,w-x,h-y);
+      freeY[i]=Math.min(room,y,h-y);
       if(support<.00001&&carry<.00001)continue;
-      const roomX=carry*ramp(0,.12*short,Math.min(x,w-x));
-      const roomY=carry*ramp(0,.09*short,Math.min(y,h-y));
-      weights.lean[i]=roomX*ground*.48;
-      weights.nod[i]=roomY*ground*.23;
+      weights.lean[i]=carry*ground*excursion*1.05;
+      weights.nod[i]=carry*ground*excursion*.65;
       let best=Infinity;
       for(let index=0;index<rigs.length;index++){
         const r=rigs[index],L=r.length;
@@ -1953,11 +1961,12 @@ const Idle=(()=>{
         weights.react[i]=full*protectedHead*torso;
         weights.head[i]=tilt;
         // 腰、肩、顔の順に移動量を増やす。目と口はひとまとまりで輪郭より少し先へ。
-        const turn=cranial*(1-ramp(.9,1.52,face));
-        weights.lean[i]=roomX*protectedHead*(.14*ground*legs+.32*torso+.23*turn);
-        weights.nod[i]=roomY*protectedHead*(.05*ground*legs+.14*torso+.17*turn);
-        weights.rollX[i]=roomX*protectedHead*cranial;
-        weights.rollY[i]=roomY*protectedHead*cranial;
+        const turn=cranial*(1-ramp(.91,1.62,face));
+        const travel=carry*protectedHead;
+        weights.lean[i]=travel*(excursion*(.22*ground*legs+.69*torso+.57*turn)-ry*angle*cranial);
+        weights.bank[i]=travel*rx*angle*(.48*torso+.52*cranial);
+        const crown=.24+.76*ramp(-1.3,-.44,faceRow);
+        weights.nod[i]=travel*excursion*(.11*ground*legs+.40*torso+.72*turn)*crown;
         weights.breath[i]=Math.max(upper,tilt)*neckFade;
         const shoulder=Math.min((x-r.left.x)**2+(y-r.left.y)**2,(x-r.right.x)**2+(y-r.right.y)**2);
         weights.chest[i]=(1-cranial)*Math.exp(-shoulder/(.095*L*L))*upper*neckFade;
@@ -1967,6 +1976,33 @@ const Idle=(()=>{
         weights.length[i]=Math.min(L*2.56,Math.max(w,h)*1.14)/720;
       }
     }
+    // 輪郭で急に止めると一点の縮みが全身の可動域を奪う。周囲へ変位を広げ、
+    // 固定点と画面の縁へ近づくにつれ、その方向の動きだけを緩める。
+    const smooth=Math.max(1,short*.03*(C-1)/w);
+    function soften(field,room,rate){
+      const sx=w/(C-1)*rate,sy=h/(R-1)*rate;
+      for(let i=0;i<N;i++){
+        const m=room[i]*rate;
+        field[i]=clamp(field[i],-m,m);
+      }
+      // 大きく動く側から余白へ滑らかに受け渡し、髪や耳の縁だけが潰れるのを防ぐ。
+      const fade=(a,b,s)=>Math.abs(b)>Math.abs(a)+s?b-Math.sign(b)*s:a;
+      for(const dir of [1,-1]){
+        for(let i=dir>0?0:N-1;i>=0&&i<N;i+=dir){
+          const j=i-dir,k=i-dir*C;
+          if(j>=0&&j<N&&Math.floor(i/C)===Math.floor(j/C))field[i]=fade(field[i],field[j],sx);
+          if(k>=0&&k<N)field[i]=fade(field[i],field[k],sy);
+        }
+      }
+      const limit=blur(field,C,R,smooth);
+      for(let i=0;i<N;i++){
+        const m=room[i]*rate;
+        field[i]=clamp(limit[i],-m,m);
+      }
+    }
+    soften(weights.lean,freeX,.40);
+    soften(weights.bank,freeY,.18);
+    soften(weights.nod,freeY,.225);
     // 各人物の反応を分けておき、タップした人物だけに力を加える。
     const actors=rigs.map(r=>({x:r.neck.x,t:1,kick:0,side:0,load:0,rest:0,jump:0}));
     st={weights,actors,dx,dy,offset,uv,indices,C,R,N,w,h,used:rigs.length>0};
@@ -2044,7 +2080,7 @@ const Idle=(()=>{
       running=false;dx.fill(0);dy.fill(0);offset.fill(0);
       return true;
     }
-    running=true;reactions(dt);
+    running=true;st.tilted=!!tilt;st.inverseDirty=true;reactions(dt);
     t+=dt*(.46+P.rhythm*1.08);
     gaze+=(target-gaze)*(1-Math.exp(-6.5*dt));
     // ひとつの正弦波で上下を揃える。自動の上下中は独立した呼吸や首振りを重ねない。
@@ -2055,13 +2091,13 @@ const Idle=(()=>{
     const breath=Math.sin(t*1.78)*P.breath*2*freeMotion;
     const sway=Math.sin(t*1.28-.4);
     const wave=Math.sin(t*2.10+.86),waveY=Math.sin(t*2.10-.68);
-    const rotation=live&&P.moveHead?(sway*1.16*freeMotion+gaze*1.78*P.look*2)*Math.PI/180:0;
-    const c=Math.cos(rotation)-1,s=Math.sin(rotation);
     const leanX=tilt?.x||0,leanY=tilt?.y||0;
-    const angle=leanX*(pic.demo?1.25:2.15)*Math.PI/180;
-    const cr=Math.cos(angle)-1,sr=Math.sin(angle);
+    // 大きく傾いている間は自発的な首振りを控えめにし、構えた向きを優先する。
+    const ease=1-.58*Math.max(Math.abs(leanX),Math.abs(leanY));
+    const rotation=live&&P.moveHead?(sway*1.16*freeMotion+gaze*1.78*P.look*2)*ease*Math.PI/180:0;
+    const c=Math.cos(rotation)-1,s=Math.sin(rotation);
     const response=live?P.reaction/.65:0,tapResponse=live?P.tapReaction/.65:0;
-    const bob=P.moveHead?Math.sin(t*1.28-.72)*1.48*freeMotion:0;
+    const bob=P.moveHead?Math.sin(t*1.28-.72)*1.48*freeMotion*ease:0;
     for(let i=0;i<N;i++){
       const hd=a.head[i],amp=a.length[i],ax=a.ax[i],ay=a.ay[i];
       const f=a.hair[i]*amp*P.breeze*2*freeMotion;
@@ -2077,8 +2113,8 @@ const Idle=(()=>{
       dy[i]=cycleY*weight-horizontal*ax+vertical*ay+hd*still*(a.px[i]*s+a.py[i]*c)+low*7.2-jump*13;
       if(tilt){
         // つまんで呼吸が弱まっても、端末に合わせた向きはそのまま保つ。
-        dx[i]+=span*leanX*a.lean[i]+a.rollX[i]*(a.px[i]*cr-a.py[i]*sr);
-        dy[i]+=span*leanY*a.nod[i]+a.rollY[i]*(a.px[i]*sr+a.py[i]*cr);
+        dx[i]+=leanX*a.lean[i];
+        dy[i]+=leanY*a.nod[i]+leanX*a.bank[i];
       }
     }
     const scale=tilt||cycle||Lift.active()||st.actors.some(a=>Math.abs(a.jump)+a.load>.001)?poseScale():1;
@@ -2098,13 +2134,32 @@ const Idle=(()=>{
     if(!running||!st)return [x,y];
     const {w,h,dx,dy,C,R}=st;
     let u=x,v=y;
-    for(let i=0;i<2;i++){
+    // 大きく傾けても、見えている位置に指が当たるまで逆変換を繰り返す。
+    const passes=st.tilted?10:2;
+    for(let i=0;i<passes;i++){
       const a=u/w*(C-1),b=v/h*(R-1);
-      u=x-sample(dx,C,R,a,b);v=y-sample(dy,C,R,a,b);
+      const nx=x-sample(dx,C,R,a,b),ny=y-sample(dy,C,R,a,b);
+      if(Math.abs(nx-u)+Math.abs(ny-v)<.004)return [nx,ny];
+      u=nx;v=ny;
     }
     return [u,v];
   }
-  return {prepare,step,hit,project,ready:()=>!!st?.used,mesh:()=>st,aim:v=>{target=clamp(v,-1,1)},source,active:()=>running};
+  // WebGL がない場合も、画素ごとの反復を避けて逆変換を格子に保存する。
+  function cpuSource(x,y){
+    if(!st.tilted)return source(x,y);
+    const {w,h,C,R}=st;
+    if(st.inverseDirty){
+      st.ix??=new Float32Array(st.N);st.iy??=new Float32Array(st.N);
+      for(let j=0,i=0;j<R;j++)for(let k=0;k<C;k++,i++){
+        const u=k*w/(C-1),v=j*h/(R-1),p=source(u,v);
+        st.ix[i]=p[0]-u;st.iy[i]=p[1]-v;
+      }
+      st.inverseDirty=false;
+    }
+    const a=x/w*(C-1),b=y/h*(R-1);
+    return [x+sample(st.ix,C,R,a,b),y+sample(st.iy,C,R,a,b)];
+  }
+  return {prepare,step,hit,project,ready:()=>!!st?.used,mesh:()=>st,aim:v=>{target=clamp(v,-1,1)},source,cpuSource,active:()=>running};
 })();
 
 
@@ -2239,7 +2294,7 @@ const Renderer=(()=>{
     for(let y=0,i=0;y<H;y++)for(let x=0;x<W;x++,i+=4){
       let u=(x+.5)/W,v=(y+.5)/H;
       if(Idle.active()){
-        const q=Idle.source(u*p.w,v*p.h);
+        const q=Idle.cpuSource(u*p.w,v*p.h);
         u=clamp(q[0]/p.w,0,.999999);v=clamp(q[1]/p.h,0,.999999);
       }
       if(Lift.active()){
@@ -3006,14 +3061,18 @@ const Tilt=(()=>{
   const orientation=window.DeviceOrientationEvent,motion=window.DeviceMotionEvent;
   let enabled=false,ready=false,announce=false,timer,request=0,neutral=null;
   let tx=0,ty=0,x=0,y=0,tailX=0,tailY=0;
+  let kickX=0,kickY=0,dx=0,dy=0,lastMotion=-Infinity,axis=null,gravity=null;
   const rotation=()=>((screen.orientation?.angle??window.orientation??0)%360+360)%360;
+  function resetKick(){
+    kickX=kickY=dx=dy=0;lastMotion=-Infinity;gravity=axis=null;
+  }
   function center(){
-    neutral=null;tx=ty=0;
+    neutral=null;tx=ty=0;resetKick();
   }
   function detach(){
     window.removeEventListener('deviceorientation',onAngles);
-    window.removeEventListener('devicemotion',onGravity);
-    clearTimeout(timer);ready=false;
+    window.removeEventListener('devicemotion',onMotion);
+    clearTimeout(timer);ready=false;resetKick();
   }
   function stop(message=''){
     ++request;enabled=announce=false;detach();center();control.checked=false;
@@ -3024,15 +3083,15 @@ const Tilt=(()=>{
     detach();
     if(announce)toast('正面にしたい角度でお持ちください',3700);
     if(orientation)window.addEventListener('deviceorientation',onAngles,{passive:true});
-    if(motion)window.addEventListener('devicemotion',onGravity,{passive:true});
+    if(motion)window.addEventListener('devicemotion',onMotion,{passive:true});
     timer=setTimeout(()=>{
-      if(!ready)stop('傾きを取得できません。ブラウザのモーション設定をご確認ください。');
+      if(!ready)stop('端末の動きを取得できません。ブラウザのモーション設定をご確認ください。');
     },4000);
   }
   control.onchange=async()=>{
-    if(!control.checked){stop();toast('傾きの連動をオフにしました',1300);return}
+    if(!control.checked){stop();toast('端末との連動をオフにしました',1300);return}
     if(!window.isSecureContext){stop('センサーを使うには HTTPS で開いてください。');return}
-    if(!orientation&&!motion){stop('このブラウザでは端末の傾きを取得できません。');return}
+    if(!orientation&&!motion){stop('このブラウザでは端末の動きを取得できません。');return}
     const token=++request;
     try{
       const api=typeof orientation?.requestPermission==='function'?orientation:motion;
@@ -3047,8 +3106,8 @@ const Tilt=(()=>{
     }
   };
   // わずかな手ぶれには反応せず、大きく傾けても自然な姿勢で止める。
-  function amount(d){
-    return Math.sign(d)*Math.tanh(Math.max(0,Math.abs(d)/rad-1.5)/21);
+  function amount(d,boost=1){
+    return Math.sign(d)*Math.tanh(Math.max(0,Math.abs(d)/rad-1.15)*boost/14);
   }
   function read(u,v,z,source){
     if(!enabled)return;
@@ -3059,36 +3118,71 @@ const Tilt=(()=>{
       neutral={angle,roll,pitch,source};
       tx=ty=0;
     }
-    if(!ready){
+    if(!ready||announce){
       ready=true;clearTimeout(timer);
-      if(announce)toast(tool==='touch'?'今の角度が正面です。端末を傾けてみてください':'今の角度が正面です。タッチで傾きに連動します',2400);
+      if(announce)toast(tool==='touch'?(motion?'今の角度が正面です。振ると弾みます':'今の角度が正面です。傾けてみてください'):'今の角度が正面です。タッチで端末の動きに連動します',2400);
       announce=false;
     }
     const dp=pitch-neutral.pitch;
-    tx=amount(roll-neutral.roll);
+    // 画面を立てて持つと横方向の重力の変化が小さくなる分を少し補う。
+    tx=amount(roll-neutral.roll,1+.42*Math.abs(Math.sin(neutral.pitch)));
     ty=Math.hypot(sy,z)<.15?0:amount(Math.atan2(Math.sin(dp),Math.cos(dp)));
   }
   function onAngles(e){
     if(!Number.isFinite(e.beta)||!Number.isFinite(e.gamma))return;
     // 角度を一度重力の向きに直す。画面を立てた際の γ の折り返しを吸収する。
     const b=e.beta*rad,g=e.gamma*rad,c=Math.cos(b);
-    window.removeEventListener('devicemotion',onGravity);
     read(c*Math.sin(g),Math.sin(b),c*Math.cos(g),'orientation');
   }
-  function onGravity(e){
-    // 角度イベントを返さない機種用。並進加速度だけのイベントは使わない。
-    const a=e.accelerationIncludingGravity,b=e.acceleration;
-    if(!a||![a.x,a.y,a.z].every(Number.isFinite))return;
-    const u=(b?.x??0)-a.x,v=a.y-(b?.y??0),z=a.z-(b?.z??0);
-    const g=Math.hypot(u,v,z);
-    if(!(g>8.6&&g<11.1))return;
-    read(u/g,v/g,z/g,'gravity');
+  const valid=a=>Number.isFinite(a?.x)&&Number.isFinite(a?.y);
+  function onMotion(e){
+    const a=e.accelerationIncludingGravity,b=e.acceleration,linear=valid(b);
+    if(!enabled||!linear&&!valid(a))return;
+    const now=performance.now(),deg=rotation();
+    if(axis!==deg||now-lastMotion>400)resetKick();
+    const dt=clamp((now-lastMotion)*.001,.001,.1);
+    axis=deg;lastMotion=now;
+    let u,v;
+    if(linear){
+      u=b.x;v=b.y;gravity=null;
+    }else{
+      // 重力込みしか得られない場合、ゆっくり傾ける動きと短い振動を分ける。
+      if(!gravity)gravity={x:a.x,y:a.y};
+      const s=1-Math.exp(-dt/.11);
+      gravity.x+=(a.x-gravity.x)*s;gravity.y+=(a.y-gravity.y)*s;
+      u=a.x-gravity.x;v=a.y-gravity.y;
+    }
+    const len=Math.hypot(u,v),threshold=linear?1.05:1.8;
+    const gain=len>threshold?Math.tanh((len-threshold)/5.4)/len:0;
+    const c=Math.cos(deg*rad),s=Math.sin(deg*rad);
+    kickX=(u*c-v*s)*gain;kickY=-(u*s+v*c)*gain;
+    // 角度が届いていれば、振った加速度で正面や向きを上書きしない。
+    if(ready&&neutral?.source==='orientation')return;
+    if(valid(a)&&Number.isFinite(a.z)&&(linear||!gain)){
+      const gx=(linear?u:0)-a.x,gy=a.y-(linear?v:0),gz=a.z-(b?.z??0);
+      const g=Math.hypot(gx,gy,gz);
+      if(g>8.6&&g<11.1)read(gx/g,gy/g,gz/g,'gravity');
+    }
+    if(!ready&&linear){
+      clearTimeout(timer);ready=true;
+      if(announce&&!orientation)toast('振ると弾みます',1600);
+    }
+  }
+  function shake(dt){
+    if(!enabled||tool!=='touch'||showMap||axis!==rotation()){
+      if(axis!==null)resetKick();
+      return null;
+    }
+    if(performance.now()-lastMotion>85)kickX=kickY=0;
+    const k=1-Math.exp(-dt/.033);
+    dx+=(kickX-dx)*k;dy+=(kickY-dy)*k;
+    return Math.abs(dx)+Math.abs(dy)>.002?{x:dx,y:dy}:null;
   }
   function sample(dt){
     if(neutral&&rotation()!==neutral.angle)center();
-    if(tool!=='touch'||showMap){x=y=tailX=tailY=0;return null}
+    if(tool!=='touch'||showMap){x=y=tailX=tailY=0;if(axis!==null)resetKick();return null}
     if(!tx&&!ty&&!x&&!y&&!tailX&&!tailY)return null;
-    const k=1-Math.exp(-dt/.105),lag=1-Math.exp(-dt/.21);
+    const k=1-Math.exp(-dt/.085),lag=1-Math.exp(-dt/.21);
     x+=(tx-x)*k;y+=(ty-y)*k;
     tailX+=(x-tailX)*lag;tailY+=(y-tailY)*lag;
     if(!tx&&!ty&&Math.abs(tailX)+Math.abs(tailY)+Math.abs(x)+Math.abs(y)<.001){
@@ -3100,7 +3194,7 @@ const Tilt=(()=>{
   document.addEventListener('visibilitychange',()=>document.hidden?detach():attach());
   window.addEventListener('pagehide',detach);
   window.addEventListener('pageshow',e=>{if(e.persisted)attach()});
-  return {sample};
+  return {sample,shake};
 })();
 
 
@@ -3361,7 +3455,7 @@ function frame(now){
     if(tool==='touch'&&Lift.step(dt,pointer))dirty=overlayDirty=true;
     const tilt=Tilt.sample(dt);
     if(Idle.step(dt,tilt))dirty=overlayDirty=true;
-    if(tool==='touch'&&Motion.apply(dt,tilt?.lag))dirty=true;
+    if(tool==='touch'&&Motion.apply(dt,tilt?.lag,Tilt.shake(dt)))dirty=true;
     FX.track(dt,pointer);
     if(dirty){if(!Renderer.unavailable())Renderer.draw();dirty=false}
     if(overlayDirty||FX.active()){
